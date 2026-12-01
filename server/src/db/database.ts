@@ -32,7 +32,16 @@ export function getDb(): DatabaseSync {
   dbInstance = db;
   return db;
 }
-
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      (dbInstance as any).close?.();
+    } catch {
+      // Ignore close errors
+    }
+    dbInstance = null;
+  }
+}
 function initializeSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS roles (
