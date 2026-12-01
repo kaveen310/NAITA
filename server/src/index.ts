@@ -5,6 +5,11 @@ import express from 'express';
 import cors from 'cors';
 import { env } from './config/env.js';
 import { seedDatabaseIfEmpty } from './db/seed.js';
+import {
+  restoreDatabaseFromFirestore,
+  syncDatabaseToFirestore,
+  shouldRunInitialFirestoreSync,
+} from './db/firestoreSync.js';
 import { securityHeaders, publicRateLimiter, verifySameOriginForMutations, noStoreCache } from './middleware/security.js';
 import { env as appEnv } from './config/env.js';
 import publicRoutes from './routes/public.js';
@@ -17,6 +22,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createApp() {
   seedDatabaseIfEmpty();
+  if (shouldRunInitialFirestoreSync()) {
+    syncDatabaseToFirestore().catch((err) => console.error('Initial Firestore sync error:', err));
+  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -33,8 +41,31 @@ export function createApp() {
   app.use('/api', publicRateLimiter);
   app.use('/api', verifySameOriginForMutations);
 
+  // Persist database changes to Firebase Firestore before completing mutating requests
+  app.use('/api', (req, res, next) => {
+    if (env.dbDriver !== 'firestore' || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+      next();
+      return;
+    }
+    const origEnd = res.end.bind(res);
+    let synced = false;
+    (res as any).end = function (...args: any[]) {
+      if (!synced && res.statusCode < 400) {
+        synced = true;
+        syncDatabaseToFirestore()
+          .catch((err) => console.error('Firestore sync error:', err))
+          .finally(() => {
+            origEnd(...args);
+          });
+        return res;
+      }
+      return origEnd(...args);
+    };
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'naita-official-portal', timestamp: new Date().toISOString() });
+    res.json({ status: 'ok', service: 'naita-official-portal', dbDriver: env.dbDriver, timestamp: new Date().toISOString() });
   });
 
   app.use('/api/public', publicRoutes);
@@ -79,8 +110,10 @@ export function createApp() {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
-  const app = createApp();
-  app.listen(env.port, () => {
-    console.log(`NAITA Official Portal API listening on http://localhost:${env.port}`);
+  restoreDatabaseFromFirestore().then(() => {
+    const app = createApp();
+    app.listen(env.port, () => {
+      console.log(`NAITA Official Portal API listening on http://localhost:${env.port}`);
+    });
   });
 }
