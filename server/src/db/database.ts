@@ -9,7 +9,7 @@ export function getDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
   fs.mkdirSync(path.dirname(env.sqlitePath), { recursive: true });
   const db = new DatabaseSync(env.sqlitePath);
-  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(env.dbDriver === 'firestore' ? 'PRAGMA journal_mode = DELETE;' : 'PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   initializeSchema(db);
   const safeAlters = [
