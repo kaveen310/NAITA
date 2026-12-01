@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { env } from '../config/env.js';
+import { closeDb } from './database.js';
 
 const COLLECTION_NAME = '_naita_system_db';
 const DOC_ID = 'sqlite_snapshot';
@@ -12,6 +13,7 @@ const CHUNK_SIZE = 700_000;
 let firestoreReady = false;
 let initAttempted = false;
 let needsInitialSync = false;
+let lastSyncedUpdatedAt = '';
 
 function getFirestoreDb() {
   if (env.dbDriver !== 'firestore') return null;
@@ -47,7 +49,7 @@ function getFirestoreDb() {
   return firestoreReady ? getFirestore() : null;
 }
 
-export async function restoreDatabaseFromFirestore(): Promise<void> {
+export async function ensureLatestDatabaseFromFirestore(): Promise<void> {
   const fsDb = getFirestoreDb();
   if (!fsDb) return;
 
@@ -56,14 +58,25 @@ export async function restoreDatabaseFromFirestore(): Promise<void> {
     const metaSnap = await metaRef.get();
 
     if (!metaSnap.exists) {
-      needsInitialSync = true;
+      if (!lastSyncedUpdatedAt) {
+        needsInitialSync = true;
+      }
       return;
     }
 
     const meta = metaSnap.data() || {};
+    const remoteUpdatedAt = String(meta.updatedAt || '');
     const chunkCount = Number(meta.chunkCount || 0);
+
     if (chunkCount <= 0) {
-      needsInitialSync = true;
+      if (!lastSyncedUpdatedAt) {
+        needsInitialSync = true;
+      }
+      return;
+    }
+
+    // Skip download if this server container already has the latest snapshot
+    if (remoteUpdatedAt && remoteUpdatedAt === lastSyncedUpdatedAt && fs.existsSync(env.sqlitePath)) {
       return;
     }
 
@@ -71,8 +84,7 @@ export async function restoreDatabaseFromFirestore(): Promise<void> {
     for (let i = 0; i < chunkCount; i++) {
       const partSnap = await metaRef.collection('chunks').doc(`part_${i}`).get();
       if (!partSnap.exists) {
-        console.warn(`Missing Firestore DB chunk part_${i}, falling back to seed.`);
-        needsInitialSync = true;
+        console.warn(`Missing Firestore DB chunk part_${i}, skipping restore.`);
         return;
       }
       parts.push(String(partSnap.data()?.data || ''));
@@ -81,6 +93,7 @@ export async function restoreDatabaseFromFirestore(): Promise<void> {
     const compressed = Buffer.from(parts.join(''), 'base64');
     const rawDb = zlib.gunzipSync(compressed);
 
+    closeDb();
     fs.mkdirSync(path.dirname(env.sqlitePath), { recursive: true });
     for (const suffix of ['', '-wal', '-shm']) {
       const target = `${env.sqlitePath}${suffix}`;
@@ -89,11 +102,14 @@ export async function restoreDatabaseFromFirestore(): Promise<void> {
       }
     }
     fs.writeFileSync(env.sqlitePath, rawDb);
-    console.log('Restored SQLite database snapshot from Firebase Firestore.');
+    lastSyncedUpdatedAt = remoteUpdatedAt || new Date().toISOString();
+    needsInitialSync = false;
   } catch (err) {
     console.error('Error restoring database from Firestore:', err);
   }
 }
+
+export const restoreDatabaseFromFirestore = ensureLatestDatabaseFromFirestore;
 
 export async function syncDatabaseToFirestore(): Promise<void> {
   const fsDb = getFirestoreDb();
@@ -111,6 +127,7 @@ export async function syncDatabaseToFirestore(): Promise<void> {
       chunks.push(base64.slice(i, i + CHUNK_SIZE));
     }
 
+    const updatedAt = new Date().toISOString();
     const metaRef = fsDb.collection(COLLECTION_NAME).doc(DOC_ID);
     const batch = fsDb.batch();
 
@@ -122,10 +139,11 @@ export async function syncDatabaseToFirestore(): Promise<void> {
     batch.set(metaRef, {
       chunkCount: chunks.length,
       byteLength: rawDb.length,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     });
 
     await batch.commit();
+    lastSyncedUpdatedAt = updatedAt;
     needsInitialSync = false;
   } catch (err) {
     console.error('Error syncing database to Firestore:', err);
