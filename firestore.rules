@@ -1,0 +1,142 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasRole(allowedRoles) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles;
+    }
+
+    function isSuperOrAdmin() {
+      return hasRole(['Super Administrator', 'Website Administrator']);
+    }
+
+    // Public institutional catalog & published content (read-only for public, admin-managed writes)
+    match /courses/{docId} {
+      allow read: if resource.data.is_active == true || hasRole(['Super Administrator', 'Website Administrator', 'Course Manager', 'Content Editor', 'Read-Only Officer']);
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Course Manager']);
+    }
+
+    match /courseCategories/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Course Manager']);
+    }
+
+    match /trainingInstitutions/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Training Institute Manager']);
+    }
+
+    match /districtOffices/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Training Institute Manager']);
+    }
+
+    match /boardMembers/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor']);
+    }
+
+    match /managementProfiles/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor']);
+    }
+
+    match /departments/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin();
+    }
+
+    match /organizationalStructure/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin();
+    }
+
+    match /news/{docId} {
+      allow read: if resource.data.status == 'published' || hasRole(['Super Administrator', 'Website Administrator', 'News and Media Editor', 'Content Editor', 'Read-Only Officer']);
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'News and Media Editor', 'Content Editor']);
+    }
+
+    match /announcements/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'News and Media Editor', 'Content Editor']);
+    }
+
+    match /events/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'News and Media Editor', 'Content Editor']);
+    }
+
+    match /downloads/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Content Editor']);
+    }
+
+    match /publications/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Content Editor']);
+    }
+
+    match /careerOpportunities/{docId} {
+      allow read: if true;
+      allow write: if hasRole(['Super Administrator', 'Website Administrator', 'Content Editor']);
+    }
+
+    match /industryPartners/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor']);
+    }
+
+    match /testimonials/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor', 'News and Media Editor']);
+    }
+
+    match /faqs/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor']);
+    }
+
+    match /websiteSettings/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin();
+    }
+
+    match /translations/{docId} {
+      allow read: if true;
+      allow write: if isSuperOrAdmin() || hasRole(['Content Editor']);
+    }
+
+    // Sensitive Applicant & Administrative Collections — NEVER publicly readable or writable directly
+    // Public submissions & status verification happen exclusively via validated Node.js API endpoints
+    match /courseApplications/{docId} {
+      allow read: if hasRole(['Super Administrator', 'Website Administrator', 'Application Officer', 'Training Institute Manager', 'Read-Only Officer']);
+      allow write: if false; // Server-side Admin SDK only for validated reference numbers & status transitions
+    }
+
+    match /applicationDocuments/{docId} {
+      allow read: if hasRole(['Super Administrator', 'Website Administrator', 'Application Officer']);
+      allow write: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if (isSignedIn() && request.auth.uid == uid) || isSuperOrAdmin();
+      allow write: if hasRole(['Super Administrator']);
+    }
+
+    match /roles/{docId} {
+      allow read: if hasRole(['Super Administrator', 'Website Administrator']);
+      allow write: if hasRole(['Super Administrator']);
+    }
+
+    match /auditLogs/{docId} {
+      allow read: if hasRole(['Super Administrator', 'Website Administrator', 'Read-Only Officer']);
+      allow write: if false; // Append-only via trusted server runtime
+    }
+  }
+}
