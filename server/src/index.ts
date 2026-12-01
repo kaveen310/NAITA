@@ -6,7 +6,7 @@ import cors from 'cors';
 import { env } from './config/env.js';
 import { seedDatabaseIfEmpty } from './db/seed.js';
 import {
-  restoreDatabaseFromFirestore,
+  ensureLatestDatabaseFromFirestore,
   syncDatabaseToFirestore,
   shouldRunInitialFirestoreSync,
 } from './db/firestoreSync.js';
@@ -41,6 +41,16 @@ export function createApp() {
   app.use('/api', publicRateLimiter);
   app.use('/api', verifySameOriginForMutations);
 
+  // Ensure every warm serverless instance pulls the latest Firestore snapshot before reading/writing
+  app.use('/api', async (_req, _res, next) => {
+    try {
+      await ensureLatestDatabaseFromFirestore();
+    } catch (err) {
+      console.error('Firestore freshness check error:', err);
+    }
+    next();
+  });
+
   // Persist database changes to Firebase Firestore before completing mutating requests
   app.use('/api', (req, res, next) => {
     if (env.dbDriver !== 'firestore' || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
@@ -68,7 +78,7 @@ export function createApp() {
     res.json({ status: 'ok', service: 'naita-official-portal', dbDriver: env.dbDriver, timestamp: new Date().toISOString() });
   });
 
-  app.use('/api/public', publicRoutes);
+  app.use('/api/public', noStoreCache, publicRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api', applicationRoutes);
   app.use('/api/auth', noStoreCache, authRoutes);
@@ -110,7 +120,7 @@ export function createApp() {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
-  restoreDatabaseFromFirestore().then(() => {
+  ensureLatestDatabaseFromFirestore().then(() => {
     const app = createApp();
     app.listen(env.port, () => {
       console.log(`NAITA Official Portal API listening on http://localhost:${env.port}`);
